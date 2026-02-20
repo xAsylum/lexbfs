@@ -2,16 +2,15 @@
 #include <vector>
 #include <list>
 #include <numeric>
-#include <forward_list>
-#include <algorithm>
 
 struct interval {
-    std::vector<int>::iterator start;
+    std::list<int>::iterator start{};
+    bool marked = false;
 };
 
 struct vertex_info{
     std::list<interval>::iterator in_class{};
-    std::vector<int>::iterator in_order{};
+    std::list<int>::iterator in_order{};
     bool visited{};
 };
 
@@ -20,7 +19,7 @@ struct vertex {
 };
 
 struct graph {
-    int n, m;
+    int n{}, m{};
     std::vector<vertex> vertices{};
 };
 
@@ -33,83 +32,87 @@ std::ostream& operator<<(std::ostream& out,const std::vector<int>& v) {
     return out;
 }
 
-std::ostream& operator<<(std::ostream& stream, const std::list<interval>& v) {
-    for (auto it = v.begin(); next(it) != v.end(); it++) {
-        stream << "[ ";
-        for (auto i = it->start; i != next(it)->start; i++) {
-            stream << *i << " ";
-        }
-        stream << "]";
-    }
-    stream << "\n";
-    return stream;
-}
 
-std::vector<int> lexbfs_ordering(const graph& g, const int v = 0) {
+std::vector<int> lexbfs_ordering(const graph& g, const std::vector<int>& initial_order) {
     // representation of partial ordering (consistent with partition)
-    std::vector<int> ordering(g.n);
-    std::iota(ordering.begin(), ordering.end(), 0);
+    std::list<int> ordering;
+    for (auto v : initial_order)
+        ordering.emplace_back(v);
+
 
     // representation of partition as a sequence of intervals on ordering
-    std::list<interval> interval_list = {{ordering.begin()}, {ordering.end()}};
+    std::list<interval> interval_list;
+    interval_list.emplace_back(ordering.begin());
+    interval_list.emplace_back(ordering.end());
 
-    // for each vertex point to its interval, order and keep if visited
-    std::vector<vertex_info> info;
-    info.reserve(g.n);
+    std::vector<vertex_info> info(g.n);
 
-    for (auto it = begin(ordering); it != end(ordering); ++it)
-        info.emplace_back(interval_list.begin(), it, false);
+    auto first_interval = interval_list.begin();
+    auto it_ord = ordering.begin();
 
-    // we will ensure that only one interval is created per extraction
-    std::vector<bool> candidates(g.n, false);
+    for (int v : initial_order) {
+        info[v].in_class = first_interval;
+        info[v].in_order = it_ord++;
+        info[v].visited = false;
+    }
 
-    auto emplace_before = [&](auto iv, auto order) {
-        interval_list.emplace(iv, order);
+    auto extract = [&](int u) {
+        auto& [cl, ord, vis] = info[u];
+        if (vis) return;
+
+        auto prev = std::prev(cl);          // safe because create_unmark inserted it for marked classes
+        auto old_start = cl->start;         // remember boundary before any changes
+
+        // Move u right before old_start (into prev class in the ordering)
+        if (ord != old_start)
+            ordering.splice(old_start, ordering, ord);
+
+        // If prev was the freshly created empty interval, it must now start at u
+        if (prev->start == old_start)
+            prev->start = ord;
+
+        // Remove u from its old class by advancing the old class start (or deleting singleton)
+        if (std::next(old_start) == std::next(cl)->start) {
+            interval_list.erase(cl);        // singleton class (u == old_start)
+        } else {
+            cl->start = std::next(ord);     // if u was start, advances; otherwise stays old_start
+        }
+
+        cl = prev;                          // u is now in the previous interval
     };
 
-    // move first element to the previous interval
-    auto interval_extract = [&](std::list<interval>::iterator cl) { // make it so it cuts the first element from the class
-        if(cl->start + 1 == next(cl)->start) {
+    auto mark_class = [&](int u){
+        if(!info[u].visited) info[u].in_class->marked = true;
+    };
+
+    auto create_unmark = [&](int u){
+        if(info[u].visited) return;
+        auto cl = info[u].in_class;
+        if(cl->marked){
+            interval_list.emplace(cl, cl->start);
+            cl->marked = false;
+        }
+    };
+
+    auto pointer = ordering.begin();
+
+    auto select_first = [&]() -> int {
+        int pivot = *pointer;
+
+        auto cl = info[pivot].in_class;
+        if(next(cl->start) == next(cl)->start) {
             interval_list.erase(cl); // get rid of the singleton interval
         } else {
             cl->start++;
         }
+
+        info[pivot].visited = true;
+        return pivot;
     };
 
-    auto swap_order = [](auto& lhs_order, auto& rhs_order) {
-        std::swap(lhs_order, rhs_order); // swaps iterators
-        std::iter_swap(lhs_order, rhs_order); // swaps contents of iterators
-    };
-
-    if(v) swap_order(info[0].in_order, info[v].in_order);
-
-    auto extract = [&](int pivot) {
-        auto& [cl, ord, vis] = info[pivot];
-        if(vis) return; // only care about right neighbors
-
-        // place the pivot on the start of its interval
-        swap_order(ord, info[*cl->start].in_order);
-
-        // merge pivot with previous interval
-        auto prev = std::prev(cl);
-        interval_extract(cl);
-        cl = prev;
-    };
-
-    auto mark_class = [&](int u) {
-        if(info[u].visited) return;
-        candidates[*info[u].in_class->start] = true;
-    };
-
-    auto create_unmark = [&](int u) {
-        if(info[u].visited) return;
-        if(candidates[*info[u].in_class->start]) {
-            emplace_before(info[u].in_class, info[u].in_class->start);
-            candidates[*info[u].in_class->start] = false;
-        }
-    };
-
-    auto partition_refinement = [&](const std::vector<int>& S) {
+    while(pointer != ordering.end()) {
+        int pivot = select_first();
+        auto S = g.vertices[pivot].neighbors;
         for (auto u: S) {
             mark_class(u); // mark which intervals will be extracted from
         }
@@ -119,25 +122,10 @@ std::vector<int> lexbfs_ordering(const graph& g, const int v = 0) {
         for (auto u: S) {
             extract(u); // move elements from S to created intervals
         }
-    };
-
-    auto select_first = [&](int i) {
-        int pivot = ordering[i];
-        info[pivot].visited = true;
-        interval_extract(info[pivot].in_class);
-        return pivot;
-    };
-
-    int i = 0;
-    while(i < g.n) {
-        std::cout << interval_list;
-        int pivot = select_first(i);
-        partition_refinement(g.vertices[pivot].neighbors);
-        i++;
+        pointer = next(pointer);
     }
 
-    std::reverse(ordering.begin(), ordering.end());
-    return ordering;
+    return std::vector(ordering.begin(), ordering.end());
 }
 
 
@@ -145,7 +133,7 @@ std::vector<int> lexbfs_ordering(const graph& g, const int v = 0) {
 int main() {
     int n, m; std::cin >> n >> m;
     graph g {
-        n, m, std::vector<vertex>(n)
+            n, m, std::vector<vertex>(n)
     };
     for (int i = 0; i < m; i++) {
         int a, b;
@@ -153,5 +141,5 @@ int main() {
         g.vertices[a].neighbors.emplace_back(b);
         g.vertices[b].neighbors.emplace_back(a);
     }
-    std::cout << lexbfs_ordering(g, 3);
+    std::cout << lexbfs_ordering(g, {3, 0, 1, 2, 4, 5});
 }
